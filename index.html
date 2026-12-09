@@ -87,7 +87,7 @@
   <video id="cam" playsinline muted autoplay></video>
 
   <div class="prompt" id="prompt" aria-live="polite">
-    <div class="meta"><span id="num"></span><span class="dots" id="dots"></span></div>
+    <div class="meta"><span id="num"></span><span id="ver" style="opacity:.6">v3</span><span class="dots" id="dots"></span></div>
     <div class="head" id="head"></div>
     <ul class="pts" id="pts"></ul>
     <div class="hint" id="hint">Tap the text for the next point · tap the left edge to go back</div>
@@ -122,7 +122,9 @@
       <span class="lbl">Move on by voice:</span>
       <button type="button" id="voiceOn">On</button>
       <button type="button" id="voiceOff">Off</button>
+      <button type="button" id="voiceTestBtn">Test voice</button>
     </div>
+    <p id="voiceTest" style="color:var(--ink);min-height:1.4em"></p>
     <p>With voice on, it listens while you record and moves to the next point once you've said most of this one, in your own words. Tapping still works too.</p>
     <div class="row">
       <span class="lbl">Camera:</span>
@@ -212,30 +214,39 @@
     if ((t >= 0.75 && a >= 0.5) || a >= 0.85) { i += 1; show(); heardMark(); }
     else if (nx.length >= 3 && frac(nx, have) >= 0.5) { i += 1; show(); lastAdvance = Date.now(); }  // keep what's been said: it belongs to the new point
   }
-  function earState(txt, off) { $("ear").hidden = !voice; $("earTxt").textContent = txt; $("ear").classList.toggle("off", !!off); }
-  function listen() {
-    if (!voice) { $("ear").hidden = true; return; }
-    if (!SR) { earState("Voice not available in this browser: tap instead", true); return; }
+  function earState(txt, off) { $("ear").hidden = !voice; $("earTxt").textContent = txt; $("ear").classList.toggle("off", !!off); voiceLog(txt); }
+  function voiceLog(t) { if ($("voiceTest")) $("voiceTest").textContent = t; }
+  function lastWords() { return (finals + " " + interim).trim().split(/\s+/).slice(-5).join(" "); }
+  function listen(testing) {
+    if (!voice && !testing) { $("ear").hidden = true; return; }
+    if (!SR) { earState("Voice not available here (no speech recognition in this browser). Use Safari, not a Home Screen app.", true); return; }
+    if (sr) { listening = false; try { sr.abort(); } catch (e) {} }
     sr = new SR(); sr.lang = "en-GB"; sr.continuous = true; sr.interimResults = true;
+    sr.onstart = function () { earState("Listening"); };
     sr.onresult = function (e) {
       var fin = "", tmp = "";
       for (var k = e.resultIndex; k < e.results.length; k++) {
         if (e.results[k].isFinal) fin += " " + e.results[k][0].transcript; else tmp += " " + e.results[k][0].transcript;
       }
       if (fin) finals += fin;
-      interim = tmp; check();
+      interim = tmp;
+      earState("Heard: " + lastWords());
+      if (!testing) check();
     };
     sr.onerror = function (e) {
-      if (e.error === "not-allowed" || e.error === "service-not-allowed") { listening = false; earState("Voice blocked: turn on Siri / Dictation in Settings, or tap instead", true); }
+      if (e.error === "no-speech" || e.error === "aborted") return;
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") listening = false;
+      earState("Voice error: " + e.error + (e.error.indexOf("allowed") >= 0 ? " (turn on Siri & Dictation in Settings)" : ""), true);
     };
-    sr.onend = function () {  // Safari stops after pauses: start again while still recording
+    sr.onend = function () {  // Safari stops after pauses: start again while still listening
       finals += " " + interim; interim = "";
-      if (listening) { try { sr.start(); } catch (e) {} }
+      if (listening) { try { sr.start(); } catch (e) { earState("Voice stopped: " + e.message, true); } }
+      else if (testing) voiceLog("Stopped. Last heard: " + (lastWords() || "nothing"));
     };
     listening = true; finals = ""; interim = ""; heardMark();
-    try { sr.start(); earState("Listening"); } catch (e) { earState("Voice didn't start: tap instead", true); }
+    earState("Starting voice…");
+    try { sr.start(); } catch (e) { earState("Voice didn't start: " + e.message, true); }
   }
-  function unlisten() { listening = false; if (sr) { try { sr.stop(); } catch (e) {} } $("ear").hidden = true; }
   function voiceButtons() { $("voiceOn").className = voice ? "primary" : ""; $("voiceOff").className = voice ? "" : "primary"; $("hint").textContent = voice ? "Moves on by itself when you've said it · tap to skip, left edge to go back" : "Tap the text for the next point · tap the left edge to go back"; }
   $("prompt").addEventListener("click", function (e) { go(e.clientX < window.innerWidth * 0.2 ? -1 : 1); });
   $("smaller").addEventListener("click", function () { size = Math.max(18, size - 3); put("pr.size", size); show(); });
