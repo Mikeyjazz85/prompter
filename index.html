@@ -74,6 +74,11 @@
   .primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
   .take { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--edge); padding: 12px 0; }
   .take span { flex: 1; font-size: 15px; }
+  .ear { position: fixed; left: calc(env(safe-area-inset-left) + 14px); bottom: calc(env(safe-area-inset-bottom) + 100px); font-size: 13px; font-weight: 700; color: var(--dim); background: rgba(0,0,0,.5); padding: 4px 10px; border-radius: 8px; max-width: 70%; }
+  .ear[hidden] { display: none; }
+  .ear b { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); margin-right: 6px; animation: pulse 1.2s infinite; }
+  .ear.off b { background: var(--dim); animation: none; }
+  @keyframes pulse { 50% { opacity: .25; } }
   .msg { position: fixed; left: 16px; right: 16px; top: 40%; text-align: center; font-size: 17px; line-height: 1.45; background: rgba(10,6,19,.9); border: 1px solid var(--edge); border-radius: 14px; padding: 18px; }
   .msg[hidden] { display: none; }
 </style>
@@ -90,6 +95,7 @@
 
   <div class="countdown" id="count" hidden>3</div>
   <div class="clock" id="clock" hidden>0:00</div>
+  <div class="ear" id="ear" hidden><b></b><span id="earTxt">Listening</span></div>
   <div class="msg" id="msg" hidden></div>
 
   <nav class="controls">
@@ -112,6 +118,12 @@
       <button type="button" class="primary" id="saveScript">Use these points</button>
       <button type="button" id="resetScript">Back to the welcome video points</button>
     </div>
+    <div class="row">
+      <span class="lbl">Move on by voice:</span>
+      <button type="button" id="voiceOn">On</button>
+      <button type="button" id="voiceOff">Off</button>
+    </div>
+    <p>With voice on, it listens while you record and moves to the next point once you've said most of this one, in your own words. Tapping still works too.</p>
     <div class="row">
       <span class="lbl">Camera:</span>
       <button type="button" id="camFront">Front</button>
@@ -164,7 +176,67 @@
     $("pts").innerHTML = p.pts.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("");
     document.documentElement.style.setProperty("--size", size + "px");
   }
-  function go(d) { i = Math.max(0, Math.min(POINTS.length - 1, i + d)); show(); }
+  function go(d) { i = Math.max(0, Math.min(POINTS.length - 1, i + d)); show(); heardMark(); }
+
+  // ---- voice: move on once most of the current point has been said ----
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var voice = get("pr.voice", "1") === "1", sr = null, listening = false;
+  var finals = "", interim = "", mark = 0, lastAdvance = 0;
+  var STOP = ("a an and the of to in on at for from with by is it it's its i i'm im me my we you your you're our "
+    + "so that this what like if but or as be are was were not won't don't do does just can will about all one's "
+    + "then there here how they them their eh oh").split(" ");
+  var NUM = { one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9", ten: "10", sixty: "60", seventy: "70", eighty: "80", ninety: "90",
+    twelve: "12", twenty: "20", thirty: "30", forty: "40", fifty: "50", hundred: "100", first: "1" };
+  function toks(s) {
+    var w = s.toLowerCase().replace(/#/g, " ").replace(/[^a-z0-9' ]+/g, " ").split(/\s+/).map(function (x) {
+      x = x.replace(/^'+|'+$/g, ""); return NUM[x] || x;
+    });
+    var out = [];  // "forty six" -> "46"
+    for (var k = 0; k < w.length; k++) {
+      if (/^[2-9]0$/.test(w[k]) && /^[1-9]$/.test(w[k + 1] || "")) { out.push(String(Number(w[k]) + Number(w[k + 1]))); k++; }
+      else out.push(w[k]);
+    }
+    return out.filter(function (x) { return x && STOP.indexOf(x) < 0; }).map(function (x) { return /^\d+$/.test(x) ? x : x.slice(0, 5); });
+  }
+  function frac(need, have) {
+    if (!need.length) return 1;
+    var hit = 0; need.forEach(function (w) { if (have.indexOf(w) >= 0) hit++; }); return hit / need.length;
+  }
+  function heardMark() { mark = (finals + " " + interim).length; lastAdvance = Date.now(); }
+  function check() {
+    if (!voice || i >= POINTS.length - 1 || Date.now() - lastAdvance < 1200) return;
+    var p = POINTS[i], n = POINTS[i + 1], have = toks((finals + " " + interim).slice(mark));
+    var all = toks([p.head].concat(p.pts).join(" ")), tail = toks(p.pts.length ? p.pts[p.pts.length - 1] : p.head);
+    var a = frac(all, have), t = frac(tail, have), nx = toks([n.head].concat(n.pts).join(" "));
+    // finished this point (its last line said, most of the rest too), or clearly already on the next one
+    if ((t >= 0.75 && a >= 0.5) || a >= 0.85) { i += 1; show(); heardMark(); }
+    else if (nx.length >= 3 && frac(nx, have) >= 0.5) { i += 1; show(); lastAdvance = Date.now(); }  // keep what's been said: it belongs to the new point
+  }
+  function earState(txt, off) { $("ear").hidden = !voice; $("earTxt").textContent = txt; $("ear").classList.toggle("off", !!off); }
+  function listen() {
+    if (!voice) { $("ear").hidden = true; return; }
+    if (!SR) { earState("Voice not available in this browser: tap instead", true); return; }
+    sr = new SR(); sr.lang = "en-GB"; sr.continuous = true; sr.interimResults = true;
+    sr.onresult = function (e) {
+      var fin = "", tmp = "";
+      for (var k = e.resultIndex; k < e.results.length; k++) {
+        if (e.results[k].isFinal) fin += " " + e.results[k][0].transcript; else tmp += " " + e.results[k][0].transcript;
+      }
+      if (fin) finals += fin;
+      interim = tmp; check();
+    };
+    sr.onerror = function (e) {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") { listening = false; earState("Voice blocked: turn on Siri / Dictation in Settings, or tap instead", true); }
+    };
+    sr.onend = function () {  // Safari stops after pauses: start again while still recording
+      finals += " " + interim; interim = "";
+      if (listening) { try { sr.start(); } catch (e) {} }
+    };
+    listening = true; finals = ""; interim = ""; heardMark();
+    try { sr.start(); earState("Listening"); } catch (e) { earState("Voice didn't start: tap instead", true); }
+  }
+  function unlisten() { listening = false; if (sr) { try { sr.stop(); } catch (e) {} } $("ear").hidden = true; }
+  function voiceButtons() { $("voiceOn").className = voice ? "primary" : ""; $("voiceOff").className = voice ? "" : "primary"; $("hint").textContent = voice ? "Moves on by itself when you've said it · tap to skip, left edge to go back" : "Tap the text for the next point · tap the left edge to go back"; }
   $("prompt").addEventListener("click", function (e) { go(e.clientX < window.innerWidth * 0.2 ? -1 : 1); });
   $("smaller").addEventListener("click", function () { size = Math.max(18, size - 3); put("pr.size", size); show(); });
   $("bigger").addEventListener("click", function () { size = Math.min(54, size + 3); put("pr.size", size); show(); });
@@ -217,16 +289,19 @@
     t0 = Date.now(); $("clock").hidden = false; $("clock").textContent = "0:00";
     tick = setInterval(function () { $("clock").textContent = mmss((Date.now() - t0) / 1000); }, 250);
     document.body.classList.add("recording"); $("rec").setAttribute("aria-label", "Stop");
+    finals = ""; interim = ""; heardMark();
   }
   function stopRec() {
+    unlisten();
     clearInterval(tick); document.body.classList.remove("recording"); $("rec").setAttribute("aria-label", "Record");
     if (rec && rec.state !== "inactive") rec.stop();
   }
   $("rec").addEventListener("click", function () {
-    if (counting) { clearTimeout(counting); counting = null; $("count").hidden = true; return; }
+    if (counting) { clearTimeout(counting); counting = null; $("count").hidden = true; unlisten(); return; }
     if (rec && rec.state === "recording") { stopRec(); return; }
     if (!stream) { startCam(); return; }
     i = 0; show();
+    listen();  // start listening on the tap itself: Safari wants a tap to switch the mic on for speech
     var n = 3; $("count").textContent = n; $("count").hidden = false;
     (function step() {
       counting = setTimeout(function () {
@@ -260,6 +335,9 @@
   $("editBtn").addEventListener("click", function () { if (rec && rec.state === "recording") return; $("scriptBox").value = get("pr.script", DEFAULT); $("editSheet").hidden = false; });
   $("saveScript").addEventListener("click", function () { put("pr.script", $("scriptBox").value); i = 0; load(); $("editSheet").hidden = true; });
   $("resetScript").addEventListener("click", function () { $("scriptBox").value = DEFAULT; });
+  $("voiceOn").addEventListener("click", function () { voice = true; put("pr.voice", "1"); voiceButtons(); });
+  $("voiceOff").addEventListener("click", function () { voice = false; put("pr.voice", "0"); voiceButtons(); });
+  voiceButtons();
 
   // keep the screen awake
   function wake() { if (navigator.wakeLock && document.visibilityState === "visible") navigator.wakeLock.request("screen").catch(function () {}); }
