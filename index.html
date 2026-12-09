@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="robots" content="noindex">
+<title>Prompter</title>
+<style>
+  /* Phone prompter + recorder. Front camera fills the screen; one talking point at a time sits
+     at the top, close to the lens. Tap the text to go to the next point, even while recording.
+     The video is recorded in the browser and never leaves the phone. */
+  :root {
+    color-scheme: dark;
+    --bg: #0A0613; --panel: rgba(10, 6, 19, 0.62); --ink: #F5F5F7; --dim: #B9B4CC;
+    --accent: #7FFFD4; --rec: #FF4D5E; --edge: rgba(255, 255, 255, 0.18);
+    --font: -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+    --size: 30px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; background: #000; color: var(--ink); font-family: var(--font); overflow: hidden; }
+  body { user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+
+  video#cam { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); background: #000; }
+
+  .prompt {
+    position: fixed; left: 0; right: 0; top: 0;
+    padding: calc(env(safe-area-inset-top) + 10px) calc(env(safe-area-inset-right) + 16px) 14px calc(env(safe-area-inset-left) + 16px);
+    background: linear-gradient(to bottom, var(--panel) 75%, rgba(10, 6, 19, 0));
+    cursor: pointer;
+  }
+  .meta { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 700; color: var(--dim); }
+  .meta .dots { flex: 1; display: flex; gap: 4px; }
+  .meta .dots span { flex: 1; height: 3px; border-radius: 2px; background: var(--edge); }
+  .meta .dots span.on { background: var(--accent); }
+  .head { font-size: calc(var(--size) * 1.05); font-weight: 800; line-height: 1.08; color: var(--accent); margin: 8px 0 6px; text-shadow: 0 1px 8px rgba(0,0,0,.6); }
+  .pts { margin: 0; padding: 0; list-style: none; }
+  .pts li { font-size: var(--size); line-height: 1.2; margin: 0 0 6px; text-shadow: 0 1px 8px rgba(0,0,0,.7); }
+  .hint { font-size: 12px; color: var(--dim); margin-top: 4px; }
+
+  .countdown { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 140px; font-weight: 800; color: var(--accent); text-shadow: 0 0 30px #000; pointer-events: none; }
+  .countdown[hidden] { display: none; }
+
+  .controls {
+    position: fixed; left: 0; right: 0; bottom: 0;
+    padding: 18px calc(env(safe-area-inset-right) + 16px) calc(env(safe-area-inset-bottom) + 14px) calc(env(safe-area-inset-left) + 16px);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    background: linear-gradient(to top, rgba(0,0,0,.55), rgba(0,0,0,0));
+  }
+  .side { display: flex; gap: 8px; min-width: 0; flex: 1; }
+  .side.right { justify-content: flex-end; }
+  button {
+    font: inherit; font-size: 15px; font-weight: 700; color: var(--ink);
+    background: rgba(26, 18, 38, 0.78); border: 1px solid var(--edge); border-radius: 12px;
+    min-height: 44px; padding: 0 12px; cursor: pointer;
+  }
+  button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  #rec { width: 74px; height: 74px; border-radius: 50%; border: 4px solid #fff; background: transparent; padding: 0; display: grid; place-items: center; flex: none; }
+  #rec i { width: 56px; height: 56px; border-radius: 50%; background: var(--rec); transition: all .2s; }
+  body.recording #rec i { width: 28px; height: 28px; border-radius: 6px; }
+  .clock { position: fixed; right: calc(env(safe-area-inset-right) + 14px); bottom: calc(env(safe-area-inset-bottom) + 100px); font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; background: rgba(0,0,0,.5); padding: 4px 10px; border-radius: 8px; }
+  .clock[hidden] { display: none; }
+  body.recording .clock::before { content: "● "; color: var(--rec); }
+  body.recording .side button { opacity: .35; }
+
+  .sheet { position: fixed; inset: 0; background: var(--bg); overflow-y: auto; padding: calc(env(safe-area-inset-top) + 18px) 20px calc(env(safe-area-inset-bottom) + 30px); }
+  .sheet[hidden] { display: none; }
+  .sheet h2 { font-size: 22px; margin: 0 0 6px; }
+  .sheet p { font-size: 15px; line-height: 1.45; color: var(--dim); margin: 0 0 14px; }
+  .sheet textarea { width: 100%; height: 50vh; font: inherit; font-size: 16px; line-height: 1.4; color: var(--ink); background: #1A1226; border: 1px solid var(--edge); border-radius: 10px; padding: 12px; user-select: text; -webkit-user-select: text; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; align-items: center; }
+  .row .lbl { font-size: 15px; color: var(--dim); }
+  .primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+  .take { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--edge); padding: 12px 0; }
+  .take span { flex: 1; font-size: 15px; }
+  .msg { position: fixed; left: 16px; right: 16px; top: 40%; text-align: center; font-size: 17px; line-height: 1.45; background: rgba(10,6,19,.9); border: 1px solid var(--edge); border-radius: 14px; padding: 18px; }
+  .msg[hidden] { display: none; }
+</style>
+</head>
+<body>
+  <video id="cam" playsinline muted autoplay></video>
+
+  <div class="prompt" id="prompt" aria-live="polite">
+    <div class="meta"><span id="num"></span><span class="dots" id="dots"></span></div>
+    <div class="head" id="head"></div>
+    <ul class="pts" id="pts"></ul>
+    <div class="hint" id="hint">Tap the text for the next point · tap the left edge to go back</div>
+  </div>
+
+  <div class="countdown" id="count" hidden>3</div>
+  <div class="clock" id="clock" hidden>0:00</div>
+  <div class="msg" id="msg" hidden></div>
+
+  <nav class="controls">
+    <div class="side">
+      <button type="button" id="editBtn">Edit</button>
+      <button type="button" id="takesBtn">Takes</button>
+    </div>
+    <button type="button" id="rec" aria-label="Record"><i></i></button>
+    <div class="side right">
+      <button type="button" id="smaller" aria-label="Smaller text">A−</button>
+      <button type="button" id="bigger" aria-label="Bigger text">A+</button>
+    </div>
+  </nav>
+
+  <section class="sheet" id="editSheet" hidden>
+    <h2>Your talking points</h2>
+    <p>One point per block, with a blank line between blocks. The first line of each block is the big heading; the lines under it are the bullets. Saved on this phone.</p>
+    <textarea id="scriptBox" spellcheck="false"></textarea>
+    <div class="row">
+      <button type="button" class="primary" id="saveScript">Use these points</button>
+      <button type="button" id="resetScript">Back to the welcome video points</button>
+    </div>
+    <div class="row">
+      <span class="lbl">Camera:</span>
+      <button type="button" id="camFront">Front</button>
+      <button type="button" id="camBack">Back</button>
+    </div>
+    <p id="camInfo"></p>
+    <p>Hold the phone sideways for a landscape video, upright for a vertical one. Sound is recorded raw (no automatic levelling) so it cuts cleanly.</p>
+  </section>
+
+  <section class="sheet" id="takesSheet" hidden>
+    <h2>Takes</h2>
+    <p>Tap Save, then choose <b style="color:var(--ink)">Save Video</b> to put it in Photos (or AirDrop it to the Mac). Takes are only kept until you close this page, so save the good ones.</p>
+    <div id="takeList"></div>
+    <div class="row"><button type="button" class="primary" id="closeTakes">Back to filming</button></div>
+  </section>
+
+<script>
+(function () {
+  var DEFAULT = [
+    "Hi\nI'm Mike, founder of Sonder",
+    "I'm a publisher too\nOver 50 books, four #1 bestsellers\nI know what a great book nobody's seen feels like\nThe other 46, eh?",
+    "Right now\nSonder's reading your whole book, start to finish\nFinding the scenes and lines that stop the scroll",
+    "It's private\nNever shared, never used to train AI",
+    "In a minute: your script\nRead it first\nLike it? Press make\nDon't? Ask for another",
+    "Then we make it\nVoice, pictures, your cover, all of it\nTakes a few minutes",
+    "Post often\nFrom my own books: one video won't do it\nThe authors who win post often",
+    "Today's goal\nMake your first video\nConnect one social account\nPost it",
+    "After that\nWe can automate the whole thing\nHands-off for you",
+    "Sign off\nYour first video's almost ready\nLet's go"
+  ].join("\n\n");
+
+  var $ = function (id) { return document.getElementById(id); };
+  function get(k, d) { try { var v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } }
+  function put(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  function esc(s) { return s.replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+
+  var POINTS = [], i = 0, size = Number(get("pr.size", "30")) || 30, facing = get("pr.facing", "user");
+  function parse(text) {
+    return text.replace(/\r/g, "").split(/\n\s*\n/).map(function (b) {
+      var lines = b.split("\n").map(function (l) { return l.trim(); }).filter(Boolean);
+      return lines.length ? { head: lines[0], pts: lines.slice(1) } : null;
+    }).filter(Boolean);
+  }
+  function load() { POINTS = parse(get("pr.script", DEFAULT)); if (!POINTS.length) POINTS = parse(DEFAULT); i = Math.min(i, POINTS.length - 1); show(); }
+  function show() {
+    var p = POINTS[i];
+    $("num").textContent = (i + 1) + "/" + POINTS.length;
+    $("dots").innerHTML = POINTS.map(function (_, k) { return '<span class="' + (k <= i ? "on" : "") + '"></span>'; }).join("");
+    $("head").textContent = p.head;
+    $("pts").innerHTML = p.pts.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("");
+    document.documentElement.style.setProperty("--size", size + "px");
+  }
+  function go(d) { i = Math.max(0, Math.min(POINTS.length - 1, i + d)); show(); }
+  $("prompt").addEventListener("click", function (e) { go(e.clientX < window.innerWidth * 0.2 ? -1 : 1); });
+  $("smaller").addEventListener("click", function () { size = Math.max(18, size - 3); put("pr.size", size); show(); });
+  $("bigger").addEventListener("click", function () { size = Math.min(54, size + 3); put("pr.size", size); show(); });
+
+  // ---- camera ----
+  var stream = null;
+  function say(t) { $("msg").textContent = t; $("msg").hidden = !t; }
+  function startCam() {
+    if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { say("This browser can't use the camera. Open the page in Safari."); return Promise.resolve(); }
+    return navigator.mediaDevices.getUserMedia({
+      video: { facingMode: facing, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    }).then(function (s) {
+      stream = s; $("cam").srcObject = s;
+      $("cam").style.transform = facing === "user" ? "scaleX(-1)" : "none";
+      say("");
+      var st = s.getVideoTracks()[0].getSettings();
+      $("camInfo").textContent = "Camera is giving " + (st.width || "?") + " × " + (st.height || "?") + " at " + Math.round(st.frameRate || 0) + " fps.";
+    }).catch(function (e) {
+      say("Camera blocked (" + e.name + "). Tap aA in the address bar → Website Settings → allow Camera and Microphone, then reload.");
+    });
+  }
+  $("camFront").addEventListener("click", function () { facing = "user"; put("pr.facing", facing); startCam(); });
+  $("camBack").addEventListener("click", function () { facing = "environment"; put("pr.facing", facing); startCam(); });
+
+  // ---- recording ----
+  var rec = null, chunks = [], t0 = 0, tick = null, counting = null, takes = [];
+  function mime() {
+    var c = ["video/mp4;codecs=avc1,mp4a", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm"];
+    for (var k = 0; k < c.length; k++) if (window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(c[k])) return c[k];
+    return "";
+  }
+  function mmss(s) { s = Math.floor(s); return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2); }
+  function begin() {
+    var m = mime(), opts = { videoBitsPerSecond: 12000000, audioBitsPerSecond: 192000 };
+    if (m) opts.mimeType = m;
+    try { rec = new MediaRecorder(stream, opts); } catch (e) { rec = new MediaRecorder(stream); }
+    chunks = [];
+    rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
+    rec.onstop = function () {
+      var type = rec.mimeType || m || "video/mp4";
+      var blob = new Blob(chunks, { type: type });
+      var n = takes.length + 1, ext = type.indexOf("mp4") >= 0 ? "mp4" : "webm";
+      var d = new Date(), stamp = d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2) + " " + ("0" + d.getHours()).slice(-2) + "." + ("0" + d.getMinutes()).slice(-2);
+      takes.push({ blob: blob, name: "Take " + n + " " + stamp + "." + ext, secs: (Date.now() - t0) / 1000 });
+      renderTakes(); $("takesSheet").hidden = false;
+    };
+    rec.start(1000);
+    t0 = Date.now(); $("clock").hidden = false; $("clock").textContent = "0:00";
+    tick = setInterval(function () { $("clock").textContent = mmss((Date.now() - t0) / 1000); }, 250);
+    document.body.classList.add("recording"); $("rec").setAttribute("aria-label", "Stop");
+  }
+  function stopRec() {
+    clearInterval(tick); document.body.classList.remove("recording"); $("rec").setAttribute("aria-label", "Record");
+    if (rec && rec.state !== "inactive") rec.stop();
+  }
+  $("rec").addEventListener("click", function () {
+    if (counting) { clearTimeout(counting); counting = null; $("count").hidden = true; return; }
+    if (rec && rec.state === "recording") { stopRec(); return; }
+    if (!stream) { startCam(); return; }
+    i = 0; show();
+    var n = 3; $("count").textContent = n; $("count").hidden = false;
+    (function step() {
+      counting = setTimeout(function () {
+        n -= 1;
+        if (n <= 0) { counting = null; $("count").hidden = true; begin(); return; }
+        $("count").textContent = n; step();
+      }, 1000);
+    })();
+  });
+
+  function renderTakes() {
+    $("takeList").innerHTML = takes.length ? takes.map(function (t, k) {
+      return '<div class="take"><span>' + esc(t.name) + " · " + mmss(t.secs) + " · " + Math.round(t.blob.size / 1e6) + ' MB</span><button type="button" class="primary" data-k="' + k + '">Save</button></div>';
+    }).join("") : "<p>No takes yet.</p>";
+  }
+  $("takeList").addEventListener("click", function (e) {
+    var b = e.target.closest("button[data-k]"); if (!b) return;
+    var t = takes[Number(b.getAttribute("data-k"))];
+    var file = new File([t.blob], t.name, { type: t.blob.type });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file] }).catch(function () {});
+    } else {
+      var a = document.createElement("a"); a.href = URL.createObjectURL(t.blob); a.download = t.name;
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+  });
+  $("takesBtn").addEventListener("click", function () { if (rec && rec.state === "recording") return; renderTakes(); $("takesSheet").hidden = false; });
+  $("closeTakes").addEventListener("click", function () { $("takesSheet").hidden = true; });
+
+  // ---- edit ----
+  $("editBtn").addEventListener("click", function () { if (rec && rec.state === "recording") return; $("scriptBox").value = get("pr.script", DEFAULT); $("editSheet").hidden = false; });
+  $("saveScript").addEventListener("click", function () { put("pr.script", $("scriptBox").value); i = 0; load(); $("editSheet").hidden = true; });
+  $("resetScript").addEventListener("click", function () { $("scriptBox").value = DEFAULT; });
+
+  // keep the screen awake
+  function wake() { if (navigator.wakeLock && document.visibilityState === "visible") navigator.wakeLock.request("screen").catch(function () {}); }
+  document.addEventListener("visibilitychange", function () { wake(); if (document.visibilityState === "hidden" && rec && rec.state === "recording") stopRec(); });
+
+  load(); wake(); startCam();
+})();
+</script>
+</body>
+</html>
